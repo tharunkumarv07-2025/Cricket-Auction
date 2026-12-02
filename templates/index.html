@@ -1867,6 +1867,7 @@
         if (roomState.status === "finished") return "Auction ended";
         if (!roomState.current_player) return "Next player";
         if (roomState.status !== "live") return "Cannot bid";
+        if (localDeadline !== null && localDeadline <= Date.now()) return "Bidding closed";
         if (roomState.leader_id === viewer.id) return "You are leading";
         if (viewer.squad_count >= roomState.mode.max_squad) return "Squad full";
         const domesticCountry = roomState.mode.domestic_rule === "India"
@@ -2636,9 +2637,16 @@
       });
       $("#bid-button").addEventListener("click", async () => {
         if (!session) return;
+        if (
+          roomState?.status !== "live"
+          || !roomState.current_player
+          || localDeadline === null
+          || localDeadline <= Date.now()
+        ) return;
         const directBid = $("#bid-amount").value;
         const response = await callSocket("place_bid", {
           ...session,
+          player_id: roomState.current_player.id,
           ...(directBid ? { bid_amount: Number(directBid) } : {}),
         });
         if (!response.ok) notify(response.error);
@@ -2850,14 +2858,28 @@
       setInterval(() => {
         if (!roomState) return;
         if (roomState.status === "live" && localDeadline !== null) {
-          const seconds = Math.max(0, (localDeadline - Date.now()) / 1000);
+          const rawSeconds = (localDeadline - Date.now()) / 1000;
+          const seconds = Math.max(0, rawSeconds);
           const fraction = Math.max(0, Math.min(1, seconds / roomState.timer_seconds));
-          $("#timer-label").textContent = "TIME TO BID";
-          $("#timer-text").textContent = `${Math.max(1, Math.ceil(seconds))}s`;
-          $("#timer-fill").style.width = `${fraction * 100}%`;
+          const graceSeconds = Number(roomState.bid_grace_seconds || 1);
+          const graceRemaining = Math.max(0, rawSeconds + graceSeconds);
+          const waitingForInFlightBids = rawSeconds <= 0 && graceRemaining > 0;
+          const bidWindowClosed = rawSeconds <= 0;
+          $("#timer-label").textContent = waitingForInFlightBids
+            ? "PROCESSING LAST BIDS"
+            : bidWindowClosed ? "BID CLOSED" : "TIME TO BID";
+          $("#timer-text").textContent = bidWindowClosed
+            ? "0s"
+            : `${Math.max(1, Math.ceil(seconds))}s`;
+          const visibleFraction = bidWindowClosed ? 0 : fraction;
+          $("#timer-fill").style.width = `${Math.max(0, Math.min(1, visibleFraction)) * 100}%`;
           const urgent = seconds < Math.min(2, roomState.timer_seconds / 3);
           $("#timer-fill").classList.toggle("urgent", urgent);
           $("#timer-text").classList.toggle("urgent", urgent);
+          if (bidWindowClosed) {
+            $("#bid-button").disabled = true;
+            $("#bid-amount").disabled = true;
+          }
         } else if (roomState.status === "closed" && localAdvanceDeadline !== null) {
           const seconds = Math.max(0, (localAdvanceDeadline - Date.now()) / 1000);
           $("#timer-label").textContent = "NEXT PLAYER";

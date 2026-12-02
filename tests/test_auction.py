@@ -1241,7 +1241,7 @@ class AuctionRoomTests(unittest.TestCase):
             room = server._rooms[created["code"]]
             room["status"] = "live"
             room["current_player"] = room["players"][0]
-            room["deadline"] = time.time() - 1
+            room["deadline"] = time.time() - server._BID_ARRIVAL_GRACE_SECONDS - 0.25
         response = self.host.emit("place_bid", {
             "code": created["code"],
             "participant_id": created["participant_id"],
@@ -1251,6 +1251,65 @@ class AuctionRoomTests(unittest.TestCase):
         self.assertIn("time expired", response["error"])
         with server._rooms_lock:
             self.assertEqual(server._rooms[created["code"]]["status"], "closed")
+
+    def test_bid_received_during_one_second_arrival_grace_is_recorded(self):
+        created = self.create_room()
+        with server._rooms_lock:
+            room = server._rooms[created["code"]]
+            room["status"] = "live"
+            room["current_player"] = room["players"][0]
+            room["deadline"] = time.time() - 0.5
+            player_id = room["current_player"]["id"]
+
+        with patch.object(server.socketio, "start_background_task"):
+            response = self.host.emit("place_bid", {
+                "code": created["code"],
+                "participant_id": created["participant_id"],
+                "credential": created["credential"],
+                "player_id": player_id,
+            }, callback=True)
+
+        self.assertTrue(response["ok"])
+        with server._rooms_lock:
+            room = server._rooms[created["code"]]
+            self.assertEqual(room["leader_id"], created["participant_id"])
+            self.assertGreater(room["deadline"], time.time() + 4.9)
+            self.assertEqual(room["status"], "live")
+            room["current_player"] = room["players"][1]
+
+        stale_bid = self.host.emit("place_bid", {
+            "code": created["code"],
+            "participant_id": created["participant_id"],
+            "credential": created["credential"],
+            "player_id": player_id,
+        }, callback=True)
+        self.assertFalse(stale_bid["ok"])
+        self.assertIn("player changed", stale_bid["error"])
+
+    def test_timer_closes_after_arrival_grace_then_keeps_two_second_intermission(self):
+        created = self.create_room()
+        with server._rooms_lock:
+            room = server._rooms[created["code"]]
+            room["status"] = "live"
+            room["current_player"] = room["players"][0]
+            room["deadline"] = 100
+            room["turn_id"] += 1
+            turn_id = room["turn_id"]
+
+        current_time = [99.9]
+
+        def advance_clock(_seconds):
+            current_time[0] += 0.6
+
+        with patch.object(server.time, "time", side_effect=lambda: current_time[0]):
+            with patch.object(server.socketio, "sleep", side_effect=advance_clock):
+                with patch.object(server.socketio, "start_background_task"):
+                    server._timer_worker(created["code"], turn_id)
+
+        with server._rooms_lock:
+            room = server._rooms[created["code"]]
+            self.assertEqual(room["status"], "closed")
+            self.assertAlmostEqual(room["advance_deadline"], 103.1)
 
     def test_room_lookup_and_catalogs_are_separate(self):
         current = self.create_room()

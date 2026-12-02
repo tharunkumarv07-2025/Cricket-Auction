@@ -109,6 +109,10 @@ def test_post_auction_workspace_and_lineup_controls_are_present():
     assert '<small>CURRENT BID</small>' in html
     assert "control-pause" in html and "control-resume" in html
     assert "Math.max(1, Math.ceil(seconds))" in html
+    assert '"PROCESSING LAST BIDS"' in html
+    assert "player_id: roomState.current_player.id" in html
+    assert "localDeadline <= Date.now()" in html
+    assert 'roomState.bid_grace_seconds || 1' in html
     assert "seconds.toFixed(1)" not in html
     assert 'amount < Number(roomState.max_bid); amount += 5' in html
     assert 'bid_amount: Number(directBid)' in html

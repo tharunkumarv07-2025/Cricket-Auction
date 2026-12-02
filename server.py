@@ -48,6 +48,7 @@ _archive_cleanup_worker_running = False
 _ALLOWED_TIMERS = {2, 5, 8, 10}
 _ALLOWED_MAX_BIDS = {25.0, 30.0}
 _MAX_UNSOLD_ROUNDS = 2
+_BID_ARRIVAL_GRACE_SECONDS = 1.0
 _POST_AUCTION_RETENTION_DAYS = 1
 
 
@@ -327,7 +328,7 @@ def _room_state(room, viewer_id):
     leader = room["participants"].get(room["leader_id"]) if room["leader_id"] else None
     time_left = None
     if room["status"] == "live" and room["deadline"]:
-        time_left = max(0, round(room["deadline"] - time.time(), 1))
+        time_left = max(0, room["deadline"] - time.time())
     elif room["status"] == "paused" and room["paused_from"] == "live":
         time_left = round(room["remaining_seconds"], 1)
     advance_time_left = None
@@ -390,6 +391,7 @@ def _room_state(room, viewer_id):
         },
         "status": room["status"],
         "timer_seconds": room["timer_seconds"],
+        "bid_grace_seconds": _BID_ARRIVAL_GRACE_SECONDS,
         "max_bid": room["max_bid"],
         "min_squad": mode.get("min_squad", 18),
         "participants": participants,
@@ -866,7 +868,10 @@ def _timer_worker(code, turn_id):
             room = _rooms.get(code)
             if not room or room["turn_id"] != turn_id or room["status"] != "live":
                 return
-            if room["deadline"] and room["deadline"] <= time.time():
+            if (
+                room["deadline"]
+                and room["deadline"] + _BID_ARRIVAL_GRACE_SECONDS <= time.time()
+            ):
                 _finish_player(room)
                 if not _broadcast(room):
                     return
@@ -1603,7 +1608,16 @@ def place_bid(data):
             return error
         if room["status"] != "live" or not room["current_player"]:
             return _ack_error("Bidding is not open.")
-        if room["deadline"] and room["deadline"] <= time.time():
+        request_player_id = data.get("player_id")
+        if (
+            request_player_id is not None
+            and request_player_id != room["current_player"]["id"]
+        ):
+            return _ack_error("This bid arrived after the player changed.")
+        if (
+            room["deadline"]
+            and room["deadline"] + _BID_ARRIVAL_GRACE_SECONDS <= time.time()
+        ):
             _finish_player(room)
             _broadcast(room)
             return _ack_error("Bidding time expired.")
