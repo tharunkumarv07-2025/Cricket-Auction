@@ -2139,12 +2139,14 @@
             ? Number(roomState.current_player.base_price)
             : Number(roomState.current_bid);
           const directBidAmounts = [];
-          for (let amount = 5; amount < Number(roomState.max_bid); amount += 5) {
-            if (amount > minimumBid && amount <= Number(viewer?.purse || 0)) {
-              directBidAmounts.push(amount);
-              bidAmountSelect.add(new Option(`Bid ${formatPrice(amount)}`, String(amount)));
-            }
-          }
+          [5, 10].forEach((amount) => {
+            const option = new Option(`Bid ${formatPrice(amount)}`, String(amount));
+            option.disabled = amount <= minimumBid
+              || amount >= Number(roomState.max_bid)
+              || amount > Number(viewer?.purse || 0);
+            if (!option.disabled) directBidAmounts.push(amount);
+            bidAmountSelect.add(option);
+          });
           if (directBidAmounts.includes(Number(selectedDirectBid))) {
             bidAmountSelect.value = selectedDirectBid;
           }

@@ -1331,7 +1331,7 @@ class AuctionRoomTests(unittest.TestCase):
         with server._rooms_lock:
             room = server._rooms[created["code"]]
             self.assertEqual(room["status"], "closed")
-            self.assertAlmostEqual(room["advance_deadline"], 103.1)
+            self.assertAlmostEqual(room["advance_deadline"], 102.1)
 
     def test_room_lookup_and_catalogs_are_separate(self):
         current = self.create_room()

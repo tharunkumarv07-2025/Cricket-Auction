@@ -116,7 +116,10 @@ def test_post_auction_workspace_and_lineup_controls_are_present():
     assert "localDeadline <= Date.now()" in html
     assert 'roomState.bid_grace_seconds || 1' in html
     assert "seconds.toFixed(1)" not in html
-    assert 'amount < Number(roomState.max_bid); amount += 5' in html
+    assert '[5, 10].forEach((amount) =>' in html
+    assert 'option.disabled = amount <= minimumBid' in html
+    assert '|| amount >= Number(roomState.max_bid)' in html
+    assert '|| amount > Number(viewer?.purse || 0)' in html
     assert 'bid_amount: Number(directBid)' in html
     assert "Quick bid (optional)" not in html
     assert 'new Option("Quick bid", "")' in html
