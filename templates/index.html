@@ -205,6 +205,13 @@
       background: transparent; color: var(--text); font-size: 14px;
     }
     .room-chat-toggle i { color: var(--lime); margin-right: 5px; }
+    .room-chat-unread {
+      position: absolute; top: -7px; right: -7px; min-width: 19px; height: 19px;
+      display: grid; place-items: center; padding: 0 5px; border: 2px solid #14111d;
+      border-radius: 999px; background: #ef4444; color: #fff; font-size: 11px;
+      font-weight: 800; line-height: 1; pointer-events: none;
+    }
+    .room-chat-unread[hidden] { display: none; }
     .room-chat-toggle:hover, .room-chat-toggle.open { border-color: rgba(196, 167, 255, .55); color: var(--lime); }
     .room-chat-window {
       position: absolute; z-index: 30; top: calc(100% + 8px); right: 0;
@@ -672,7 +679,7 @@
           <span class="room-code">ROOM CODE <b id="room-code">------</b></span>
           <span class="spectator-count" id="spectator-count">Spectators 0</span>
           <div class="room-chat-wrap">
-            <button class="room-chat-toggle" id="room-chat-toggle" type="button" aria-expanded="false" aria-controls="room-chat-window"><i class="fa-regular fa-comment-dots"></i>Chat</button>
+            <button class="room-chat-toggle" id="room-chat-toggle" type="button" aria-expanded="false" aria-controls="room-chat-window" aria-label="Chat"><i class="fa-regular fa-comment-dots"></i>Chat<span class="room-chat-unread" id="room-chat-unread" aria-hidden="true" hidden></span></button>
             <div class="room-chat-window" id="room-chat-window" hidden>
               <div class="room-chat-head">
                 <strong>Room chat</strong>
@@ -1080,6 +1087,11 @@
       let config = null;
       let roomState = null;
       const upcomingSetOpenState = new Map();
+      const expandedSquadIds = new Set();
+      let openSquadParticipantId = null;
+      let knownChatMessageIds = null;
+      let trackedChatRoomCode = null;
+      let unreadChatCount = 0;
       let session = loadSavedSession();
       const playerCatalogCache = new Map();
       let selectedPlayerCategory = null;
@@ -1144,8 +1156,39 @@
         return participant.team_id || participant.team_name || "";
       }
 
+      function updateChatUnread(state) {
+        const messages = state.chat_messages || [];
+        if (trackedChatRoomCode !== state.code) {
+          trackedChatRoomCode = state.code;
+          knownChatMessageIds = new Set(messages.map((item) => item.id).filter(Boolean));
+          unreadChatCount = 0;
+        } else if (knownChatMessageIds === null) {
+          knownChatMessageIds = new Set(messages.map((item) => item.id).filter(Boolean));
+        } else {
+          const isChatOpen = !$("#room-chat-window").hidden;
+          messages.forEach((item) => {
+            if (!item.id || knownChatMessageIds.has(item.id)) return;
+            if (!isChatOpen) unreadChatCount += 1;
+          });
+          knownChatMessageIds = new Set(messages.map((item) => item.id).filter(Boolean));
+        }
+        renderChatUnread();
+      }
+
+      function renderChatUnread() {
+        const badge = $("#room-chat-unread");
+        const toggle = $("#room-chat-toggle");
+        const isChatOpen = !$("#room-chat-window").hidden;
+        const count = isChatOpen ? 0 : unreadChatCount;
+        badge.hidden = count === 0;
+        badge.textContent = count > 99 ? "99+" : String(count);
+        toggle.setAttribute("aria-label", count ? `Chat, ${count} unread ${count === 1 ? "message" : "messages"}` : "Chat");
+      }
+
       function renderChatMessages() {
         const root = $("#room-chat-messages");
+        const wasAtBottom = root.scrollHeight - root.clientHeight - root.scrollTop <= 32;
+        const previousScrollTop = root.scrollTop;
         const messages = roomState?.chat_messages || [];
         const participantsByName = new Map(
           (roomState?.participants || []).map((participant) => [participant.name, participant])
@@ -1157,7 +1200,47 @@
                 ${escapeHtml(item.message)}
               </div>`).join("")
           : '<div class="room-chat-empty">No messages yet.</div>';
-        root.scrollTop = root.scrollHeight;
+        root.scrollTop = wasAtBottom ? root.scrollHeight : previousScrollTop;
+      }
+
+      const roomRerenderScrollIds = [
+        "upcoming-panel", "unsold-player-list", "participant-list", "my-squad-list",
+        "post-auction-participant-list", "lineup-roster", "trade-offer-list",
+        "trade-request-list", "incoming-trade-proposals", "trade-proposals",
+        "trade-history-list", "host-activity-list", "squad-modal-list",
+      ];
+      const roomRerenderFocusIds = new Set(roomRerenderScrollIds);
+
+      function captureRoomUiState() {
+        const active = document.activeElement;
+        const focusRoot = active && [...roomRerenderFocusIds].some((id) => $("#" + id)?.contains(active));
+        let focusSelector = null;
+        if (focusRoot) {
+          if (active.id) focusSelector = `#${CSS.escape(active.id)}`;
+          else if (active.matches("[data-player-id]")) focusSelector = `[data-player-id="${CSS.escape(active.dataset.playerId)}"]`;
+          else if (active.matches("[data-view-squad]")) focusSelector = `[data-view-squad="${CSS.escape(active.dataset.viewSquad)}"]`;
+          else if (active.matches("[data-lineup-player]")) focusSelector = `[data-lineup-player="${CSS.escape(active.dataset.lineupPlayer)}"]`;
+          else if (active.matches("input[name][value]")) focusSelector = `input[name="${CSS.escape(active.name)}"][value="${CSS.escape(active.value)}"]`;
+          else if (active.matches("[data-trade-action][data-proposal-id]")) focusSelector = `[data-trade-action="${CSS.escape(active.dataset.tradeAction)}"][data-proposal-id="${CSS.escape(active.dataset.proposalId)}"]`;
+          else if (active.matches("summary[data-set-name]")) focusSelector = `summary[data-set-name="${CSS.escape(active.dataset.setName)}"]`;
+        }
+        return {
+          scroll: Object.fromEntries(roomRerenderScrollIds.map((id) => [id, $("#" + id)?.scrollTop || 0])),
+          focusSelector,
+          pageX: window.scrollX,
+          pageY: window.scrollY,
+        };
+      }
+
+      function restoreRoomUiState(state) {
+        if (state.focusSelector) {
+          document.querySelector(state.focusSelector)?.focus({ preventScroll: true });
+        }
+        roomRerenderScrollIds.forEach((id) => {
+          const element = $("#" + id);
+          if (element) element.scrollTop = state.scroll[id] || 0;
+        });
+        window.scrollTo(state.pageX, state.pageY);
       }
 
       function openRoomChat() {
@@ -1166,6 +1249,8 @@
         window.hidden = false;
         toggle.classList.add("open");
         toggle.setAttribute("aria-expanded", "true");
+        unreadChatCount = 0;
+        renderChatUnread();
         $("#room-chat-input").focus();
       }
 
@@ -1772,6 +1857,7 @@
           });
           const heading = document.createElement("summary");
           heading.className = "upcoming-set-title";
+          heading.dataset.setName = auctionSet.name;
           heading.innerHTML = `<span>${escapeHtml(auctionSet.name)}</span><span class="upcoming-set-count">${auctionSet.players.length} players</span>`;
           section.append(heading);
           auctionSet.players.forEach((player) => {
@@ -1841,7 +1927,12 @@
       function renderSquadCards(root, teams, showAuctionValues, showLockedLineup = false) {
         root.style.setProperty("--team-count", String(Math.max(1, teams.length)));
         root.replaceChildren();
+        if (!showLockedLineup) {
+          const visibleIds = new Set(teams.map((participant) => participant.id));
+          expandedSquadIds.forEach((id) => { if (!visibleIds.has(id)) expandedSquadIds.delete(id); });
+        }
         teams.forEach((participant) => {
+          const isExpanded = !showLockedLineup && expandedSquadIds.has(participant.id);
           const lockedLineup = showLockedLineup && participant.lineup?.submitted;
           const lineupCount = lockedLineup ? (participant.lineup.xi_ids || []).length : 0;
           const percentage = Math.max(0, Math.min(100, participant.purse / roomState.mode.purse * 100));
@@ -1863,10 +1954,10 @@
               <span class="participant-name"><strong>${escapeHtml(teamDisplay(participant))}</strong><small>${escapeHtml(participant.name)}${participant.is_host ? " · HOST" : ""}</small></span>
             </div>
             ${summary}
-            <button class="control-btn view-squad" type="button" data-view-squad="${escapeHtml(participant.id)}"${showLockedLineup ? ' aria-haspopup="dialog"' : ' aria-expanded="false"'}>${lockedLineup
+            <button class="control-btn view-squad" type="button" data-view-squad="${escapeHtml(participant.id)}"${showLockedLineup ? ' aria-haspopup="dialog"' : ` aria-expanded="${isExpanded}"`}>${lockedLineup
               ? `View Playing XI (${lineupCount})`
-              : `View squad (${participant.squad_count})`}</button>
-            ${showLockedLineup ? "" : `<div class="squad-list" data-squad-details="${escapeHtml(participant.id)}" hidden>${participant.squad.length
+              : isExpanded ? "Hide squad" : `View squad (${participant.squad_count})`}</button>
+            ${showLockedLineup ? "" : `<div class="squad-list" data-squad-details="${escapeHtml(participant.id)}" ${isExpanded ? "" : "hidden"}>${participant.squad.length
               ? participant.squad.map((player) => `<div class="squad-player"><strong>${escapeHtml(player.flag)} ${escapeHtml(player.name)}</strong><small>${escapeHtml(player.role)} · ${escapeHtml(player.country)} · ${player.overseas ? "Overseas" : "Domestic"}${showAuctionValues ? ` · ${formatPrice(player.price)}` : ""}</small></div>`).join("")
               : '<div class="squad-player">No players yet.</div>'}</div>`}`;
           root.append(card);
@@ -2267,6 +2358,7 @@
 
       function renderRoom() {
         if (!roomState) return;
+        const uiState = captureRoomUiState();
         $("#room-mode-title").textContent = roomState.mode.name;
         renderStatus();
         renderChatMessages();
@@ -2279,6 +2371,15 @@
         renderControls();
         renderLineup();
         renderTradeCenter();
+        if (openSquadParticipantId) {
+          const participantStillPresent = roomState.participants.some((participant) => participant.id === openSquadParticipantId);
+          if (participantStillPresent) openTeamSquad(openSquadParticipantId);
+          else {
+            closeModal("squad-modal");
+            openSquadParticipantId = null;
+          }
+        }
+        restoreRoomUiState(uiState);
       }
 
       function setConnection(connected) {
@@ -2375,6 +2476,7 @@
       socket.on("room_state", (state) => {
         if (session && state.code === session.code) {
           const wasLive = roomState?.status === "live";
+          updateChatUnread(state);
           consumeSoundEvent(state);
           roomState = state;
           updateContinueSession(state);
@@ -2486,6 +2588,7 @@
       document.querySelectorAll("[data-close]").forEach((button) => {
         button.addEventListener("click", () => {
           if (button.dataset.close === "resume-modal") pendingResumeSession = null;
+          if (button.dataset.close === "squad-modal") openSquadParticipantId = null;
           closeModal(button.dataset.close);
         });
       });
@@ -2735,12 +2838,15 @@
         );
         if (!details) return;
         details.hidden = !details.hidden;
+        if (details.hidden) expandedSquadIds.delete(button.dataset.viewSquad);
+        else expandedSquadIds.add(button.dataset.viewSquad);
         button.setAttribute("aria-expanded", String(!details.hidden));
         button.textContent = details.hidden ? "View squad" : "Hide squad";
       }
       function openTeamSquad(participantId) {
         const participant = roomState?.participants.find((item) => item.id === participantId);
         if (!participant) return;
+        openSquadParticipantId = participantId;
         const lockedLineup = Boolean(participant.lineup?.submitted);
         const players = lockedLineup
           ? (participant.lineup.xi_ids || [])
