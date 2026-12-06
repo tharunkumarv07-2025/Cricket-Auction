@@ -63,10 +63,16 @@ class AuctionRoomTests(unittest.TestCase):
             }, callback=True)
         self.assertTrue(started["ok"])
 
+        room_before_restore = server._rooms[created["code"]]
+        expected_auction_order = [player["id"] for player in room_before_restore["auction_players"]]
+        expected_bidding_order = [player["id"] for player in room_before_restore["players"]]
         saved = server.load_rooms()[created["code"]]
         self.assertEqual(saved["status"], "live")
         self.assertIsInstance(saved["current_player"], str)
         self.assertNotIn("auction_players", saved)
+        self.assertEqual(saved["auction_player_ids"], expected_auction_order)
+        self.assertEqual(saved["auction_order_version"], 2)
+        self.assertEqual(saved["players"], expected_bidding_order)
         self.assertTrue(all(isinstance(player_id, str) for player_id in saved["players"]))
         self.assertEqual(saved["host_id"], created["participant_id"])
         self.assertFalse(
@@ -94,6 +100,21 @@ class AuctionRoomTests(unittest.TestCase):
             len(restored["auction_players"]),
             len(server.MODES["ipl_current"]["players"]),
         )
+        self.assertEqual(
+            [player["id"] for player in restored["auction_players"]],
+            expected_auction_order,
+        )
+        self.assertEqual(
+            [player["id"] for player in restored["players"]],
+            expected_bidding_order,
+        )
+        restored_state = server._room_state(restored, created["participant_id"])
+        side_list_order = [
+            player["id"]
+            for auction_set in restored_state["player_sets"]
+            for player in auction_set["players"]
+        ]
+        self.assertEqual(side_list_order, expected_auction_order)
         participant = restored["participants"][created["participant_id"]]
         self.assertFalse(participant["online"])
         self.assertIsNone(participant["sid"])
@@ -579,8 +600,8 @@ class AuctionRoomTests(unittest.TestCase):
                 first_player = room["current_player"]
                 finished_at = time.time()
                 server._finish_player(room)
-                self.assertGreaterEqual(room["advance_deadline"], finished_at + 1.9)
-                self.assertLessEqual(room["advance_deadline"], finished_at + 2.1)
+                self.assertGreaterEqual(room["advance_deadline"], finished_at + 0.9)
+                self.assertLessEqual(room["advance_deadline"], finished_at + 1.1)
                 room["advance_deadline"] = time.time() - 1
                 turn_id = room["turn_id"]
 
@@ -613,7 +634,8 @@ class AuctionRoomTests(unittest.TestCase):
         self.assertEqual(len(all_players), created["state"]["player_count"])
         self.assertEqual(len({player["id"] for player in all_players}), len(all_players))
         self.assertTrue(all(player["status"] == "upcoming" for player in all_players))
-        first_player = all_players[0]
+        with server._rooms_lock:
+            first_player_id = server._rooms[created["code"]]["players"][0]["id"]
 
         started = self.host.emit("room_action", {
             "code": created["code"],
@@ -625,13 +647,13 @@ class AuctionRoomTests(unittest.TestCase):
         with server._rooms_lock:
             room = server._rooms[created["code"]]
             state = server._room_state(room, joined["participant_id"])
-            self.assertEqual(state["current_player"]["id"], first_player["id"])
+            self.assertEqual(state["current_player"]["id"], first_player_id)
             status_by_id = {
                 player["id"]: player["status"]
                 for auction_set in state["player_sets"]
                 for player in auction_set["players"]
             }
-            self.assertEqual(status_by_id[first_player["id"]], "current")
+            self.assertEqual(status_by_id[first_player_id], "current")
             self.assertEqual(
                 sum(status == "upcoming" for status in status_by_id.values()),
                 len(all_players) - 1,
@@ -675,7 +697,7 @@ class AuctionRoomTests(unittest.TestCase):
             self.assertEqual(at_threshold["bid"], 1.25)
         guest.disconnect()
 
-    def test_all_formats_shuffle_players_within_their_sets(self):
+    def test_all_formats_keep_set_order_and_shuffle_players_within_sets(self):
         class ReverseShuffle:
             def shuffle(self, items):
                 items.reverse()
@@ -684,11 +706,7 @@ class AuctionRoomTests(unittest.TestCase):
             for mode_id, mode in server.MODES.items():
                 with self.subTest(mode=mode_id):
                     room = server._make_room(mode_id, 5, True)
-                    self.assertEqual(room["set_order"][0], "Marquee")
-                    self.assertEqual(
-                        room["set_order"][1:],
-                        list(reversed(mode["set_order"][1:])),
-                    )
+                    self.assertEqual(room["set_order"], mode["set_order"])
 
                     expected_player_order = []
                     for auction_set in room["set_order"]:
@@ -699,6 +717,10 @@ class AuctionRoomTests(unittest.TestCase):
                         expected_player_order.extend(reversed(players_in_set))
 
                     self.assertEqual(room["players"], expected_player_order)
+                    self.assertEqual(
+                        room["auction_players"],
+                        server._catalog_ordered_players(mode_id, room["set_order"]),
+                    )
                     self.assertEqual(
                         len({player["id"] for player in room["players"]}),
                         len(mode["players"]),

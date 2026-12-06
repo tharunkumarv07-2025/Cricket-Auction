@@ -49,8 +49,10 @@ def test_dashboard_and_arena_expose_continue_and_requested_host_controls():
         assert f'id="{element_id}"' in html
     assert 'id="leave-room" type="button"' in html
     assert '<i class="fa-solid fa-arrow-right-from-bracket"></i> Leave</button>' in html
-    assert 'if (!confirm(confirmMessage)) return false;' in html
-    assert 'Your team will be released, its players returned to Unsold' in html
+    assert 'if (!await showActionDialog({' in html
+    assert 'Your team will be released and its players returned to Unsold.' in html
+    assert 'id="action-dialog" role="alertdialog"' in html
+    assert 'confirmLabel: "Yes, leave"' in html
     assert 'class="player-browser-table"' in html
     assert '>Teams <span class="tab-count" id="participant-count">(0)</span>' in html
     assert '$("#participant-count").textContent = `(${playingTeams})`;' in html
@@ -159,8 +161,23 @@ def test_room_invite_has_clipboard_fallback():
     assert 'document.execCommand("copy")' in html
     assert 'const roomCodeToCopy = roomState.code;' in html
     assert 'copyTextToClipboard(roomCodeToCopy)' in html
-    assert 'window.prompt("Clipboard access is unavailable. Copy this room code:", roomCodeToCopy)' in html
+    assert 'title: "Copy room code"' in html
+    assert 'inputValue: roomCodeToCopy' in html
+    assert 'confirmLabel: "Done"' in html
     assert "Invite link copied to clipboard." not in html
+
+
+def test_destructive_actions_and_trade_rejection_use_styled_dialogs():
+    response = server.app.test_client().get("/")
+    html = response.get_data(as_text=True)
+    assert 'title: `Remove ${teamDisplay(target)}?`' in html
+    assert 'confirmLabel: "Yes, remove"' in html
+    assert 'title: "End the auction?"' in html
+    assert 'confirmLabel: "Yes, end auction"' in html
+    assert 'title: "Reject this trade?"' in html
+    assert 'inputValue: ""' in html
+    assert 'window.confirm(' not in html
+    assert 'window.prompt(' not in html
 
 
 def test_arena_uses_current_divider_without_stale_panel_resizer_calls():

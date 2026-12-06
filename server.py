@@ -355,7 +355,8 @@ def _room_state(room, viewer_id):
             else:
                 player_status = "upcoming"
             set_players.append(_public_player(player, player_status))
-        player_sets.append({"name": auction_set, "players": set_players})
+        if set_players:
+            player_sets.append({"name": auction_set, "players": set_players})
     nominations_by_player = {}
     for participant_id, player_ids in room["nominations"].items():
         participant = room["participants"].get(participant_id)
@@ -459,6 +460,9 @@ def _emit_bid_update(room):
 def _serialized_room(room):
     state = dict(room)
     state.pop("auction_players", None)
+    state["auction_player_ids"] = [
+        player["id"] for player in room["auction_players"]
+    ]
     state["players"] = [player["id"] for player in room["players"]]
     state["current_player"] = (
         room["current_player"]["id"] if room["current_player"] else None
@@ -681,21 +685,29 @@ def _ordered_players(mode_id, player_ids=None, set_order=None):
             if player["auction_set"] == auction_set
             and (included is None or player["id"] in included)
         ]
+        catalog_order = list(set_players)
         random.SystemRandom().shuffle(set_players)
+        if len(set_players) > 1 and set_players == catalog_order:
+            set_players = set_players[1:] + set_players[:1]
         ordered.extend(set_players)
     return ordered
+
+
+def _catalog_ordered_players(mode_id, set_order=None):
+    mode = MODES[mode_id]
+    return [
+        player
+        for auction_set in set_order or mode["set_order"]
+        for player in mode["players"]
+        if player["auction_set"] == auction_set
+    ]
 
 
 def _make_room(mode_id, timer_seconds, host_participates, max_bid=25.0):
     code = _new_code()
     set_order = list(MODES[mode_id]["set_order"])
-    if set_order and set_order[0] == "Marquee":
-        remaining_sets = set_order[1:]
-        random.SystemRandom().shuffle(remaining_sets)
-        set_order = [set_order[0], *remaining_sets]
-    else:
-        random.SystemRandom().shuffle(set_order)
     players = _ordered_players(mode_id, set_order=set_order)
+    auction_players = _catalog_ordered_players(mode_id, set_order=set_order)
     return {
         "code": code,
         "mode_id": mode_id,
@@ -704,10 +716,11 @@ def _make_room(mode_id, timer_seconds, host_participates, max_bid=25.0):
         "max_bid": max_bid,
         "host_participates": host_participates,
         "set_order": set_order,
+        "auction_order_version": 2,
         "host_id": None,
         "participants": {},
         "players": players,
-        "auction_players": players,
+        "auction_players": auction_players,
         "player_index": -1,
         "current_player": None,
         "current_bid": None,
@@ -850,7 +863,7 @@ def _start_timer(room):
     socketio.start_background_task(_timer_worker, code, turn_id)
 
 
-def _schedule_auto_advance(room, delay_seconds=2):
+def _schedule_auto_advance(room, delay_seconds=1):
     room["advance_deadline"] = time.time() + delay_seconds
     room["deadline"] = None
     room["remaining_seconds"] = None
@@ -1995,10 +2008,28 @@ def _restore_persisted_rooms():
                 for player in room["players"]
             ]
             room["players"] = [mode_players[player_id] for player_id in player_ids]
-            room["auction_players"] = (
-                [] if room["status"] == "finished"
-                else MODES[room["mode_id"]]["players"]
-            )
+            saved_auction_player_ids = room.pop("auction_player_ids", None)
+            auction_order_version = room.pop("auction_order_version", 1)
+            room.pop("auction_players", None)
+            if room["status"] == "finished":
+                auction_player_ids = []
+            elif auction_order_version >= 2 and saved_auction_player_ids is not None:
+                auction_player_ids = saved_auction_player_ids
+            else:
+                # Older rooms used the same (shuffled) list for bidding and
+                # display. Restore the side list from catalog order instead.
+                auction_player_ids = [
+                    player["id"]
+                    for player in _catalog_ordered_players(
+                        room["mode_id"], room["set_order"]
+                    )
+                ]
+            room["auction_order_version"] = 2
+            room["auction_players"] = [
+                mode_players[player_id]
+                for player_id in auction_player_ids
+                if player_id in mode_players
+            ]
             current_player_id = room["current_player"]
             if isinstance(current_player_id, dict):
                 current_player_id = current_player_id["id"]
