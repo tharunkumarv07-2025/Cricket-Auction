@@ -953,6 +953,15 @@ def index():
     return render_template("index.html")
 
 
+@app.route("/google797dc38c171fe736.html")
+def google_site_verification():
+    return (
+        "google-site-verification: google797dc38c171fe736.html",
+        200,
+        {"Content-Type": "text/plain; charset=utf-8"},
+    )
+
+
 @app.before_request
 def ensure_archive_cleanup_worker():
     global _archive_cleanup_worker_running
