@@ -11,6 +11,7 @@ import uuid
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from functools import wraps
+from xml.sax.saxutils import escape as escape_xml
 
 from flask import Flask, jsonify, render_template, request
 from flask_socketio import SocketIO, emit, join_room as socket_join_room, leave_room
@@ -959,6 +960,19 @@ def google_site_verification():
         "google-site-verification: google797dc38c171fe736.html",
         200,
         {"Content-Type": "text/plain; charset=utf-8"},
+    )
+
+
+@app.route("/sitemap.xml")
+def sitemap():
+    site_url = escape_xml(request.url_root)
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        f"<url><loc>{site_url}</loc></url>"
+        "</urlset>",
+        200,
+        {"Content-Type": "application/xml; charset=utf-8"},
     )
 
 
